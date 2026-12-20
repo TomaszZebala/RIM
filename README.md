@@ -89,12 +89,10 @@ ps7_init
 ps7_post_config
 
 mrd -force 0x4000000C                 ;# ID -> C0FFEE03
-mwr -force 0x40002000 {0x00020001 0x00040003 0x00060005 0x00080007 0x000A0009 0x000C000B 0x000E000D 0x0010000F}
-mwr -force 0x40000004 16              ;# COUNT = 16 próbek
-mwr -force 0x40000000 1               ;# START
-mrd -force 0x40000008                 ;# STATUS -> 00000102 (done, out_count = 16)
-mrd -force 0x40004000 8               ;# wynik (dla bloku +1: 00030002 00050004 ...)
 ```
+
+Dalej zapis ramki, START i odczyt wyniku – konkretny przykład dla SHAKE jest w sekcji
+[Blok studenta: SHAKE128 / SHAKE256](#blok-studenta-shake128--shake256).
 
 ## Interfejs bloku studenta
 
@@ -131,8 +129,10 @@ Ramka wejściowa (N próbek):
 | 2–3 | – | zarezerwowane, `0` |
 | 4…N-1 | wiadomość | bajty little-endian (`bajt 0` = bity `[7:0]` próbki 4) |
 
-Na wyjściu pojawia się dokładnie `4·L` próbek: pierwsze `8·L` bajtów wyniku SHAKE.
-`L = 0` nie daje wyniku (i nie ustawia `done`), a `L > 1024` przepełnia BRAM_OUT.
+Na wyjściu pojawia się dokładnie `4·L` próbek: pierwsze `8·L` bajtów wyniku SHAKE,
+czyli `L·2` słów 32-bit w BRAM_OUT. Dla `L = 1024` `out_count` w STATUS wynosi `0`
+(= 4096, patrz niżej). `L = 0` nie daje wyniku (i nie ustawia `done`), a `L > 1024`
+przepełnia BRAM_OUT.
 Wiadomość może mieć do `4096 − 4` próbek, czyli 8184 bajty.
 
 Przykład: SHAKE128("abc"), 32 bajty wyniku (`L = 4`, `M = 1`, `ODD = 1`, N = 6 próbek):
@@ -146,9 +146,15 @@ mrd -force 0x40004000 8               ;# 2d098158 5cbf18d8 b7dda3f8 a7cbfb93 c5d
                                       ;# = bajty 58 81 09 2d d8 18 bf 5c ... (SHAKE128("abc"))
 ```
 
-Symulacja: `sim/tb_student_block.sv` porównuje wynik z `hashlib` (wektory z
-`sim/gen_vectors.py` → `sim/vectors.hex`), w tym ramki o długości granicznej dla rate
-i wynik 4096 próbek. W projekcie z `create_project.tcl` testbench jest w `sim_1`.
+Symulacja (wektory z `hashlib`: `sim/gen_vectors.py` → `sim/vectors.hex`, w tym ramki
+o długości granicznej dla rate i wynik 4096 próbek):
+
+| Testbench | Zakres |
+|---|---|
+| `sim/tb_student_block.sv` | sam `student_block`, losowe przerwy na wejściu i losowe `m_axis_tready` |
+| `sim/tb_system.sv` | cała część PL połączona jak w BD; zapis BRAM_IN, COUNT, START, STATUS i odczyt BRAM_OUT przez AXI-Lite, tak jak robi to PS |
+
+W projekcie z `create_project.tcl` oba testbenche są w `sim_1` (domyślny top: `tb_student_block`).
 
 ## Ograniczenia i pułapki
 
@@ -205,7 +211,7 @@ vivado build/rim_proj.xpr                          # otwiera gotowy projekt w GU
 Windows / bez terminala: uruchom Vivado → *Tools → Run Tcl Script…* →
 wybierz `scripts/create_project.tcl`. Projekt otworzy się sam.
 
-Skrypt tworzy projekt w `build/`, dodaje pliki z `hdl/`, odtwarza block design,
+Skrypt tworzy projekt w `build/`, dodaje pliki z `hdl/` i `sim/`, odtwarza block design,
 generuje wrapper i ustawia go jako top. Potem *Generate Bitstream* jak zwykle.
 
 ### Krok 2b – pełny build bez GUI
@@ -233,7 +239,8 @@ usuń katalog `build/` i uruchom skrypt ponownie.
 
 | Ścieżka | Zawartość |
 |---|---|
-| `hdl/` | źródła Verilog (moduły wstawiane do BD jako *module reference*) |
+| `hdl/` | źródła Verilog/SystemVerilog (moduły wstawiane do BD jako *module reference*) |
+| `sim/` | testbenche i wektory testowe SHAKE |
 | `bd/rim_proj_hw.tcl` | block design zapisany jako Tcl (`write_bd_tcl`) |
 | `scripts/create_project.tcl` | tworzy projekt w `build/` |
 | `scripts/build.tcl` | synteza, implementacja, bitstream, eksport `.xsa` |
@@ -255,5 +262,7 @@ source /sciezka/do/RIM/scripts/export_bd.tcl
 Skrypt nadpisze `bd/rim_proj_hw.tcl`. Potem commit tego pliku. Dobrze jest sprawdzić, czy
 po usunięciu `build/` projekt odtwarza się poprawnie.
 
-**Nowe pliki.** Nowy moduł `.v` wrzuć do `hdl/`. Skrypt dodaje wszystkie `*.v` z tego katalogu.
+**Nowe pliki.** Nowy moduł `.v`/`.sv` wrzuć do `hdl/`. Skrypt dodaje wszystkie `*.v` i `*.sv`
+z tego katalogu, a testbenche `*.sv` z `sim/` do `sim_1`. Moduł wstawiany do BD jako
+*module reference* musi być w Verilogu (`.v`); moduły podrzędne mogą być w SystemVerilogu.
 Ograniczenia `.xdc` wrzuć do `constrs/` (skrypt doda je, jeśli katalog istnieje).

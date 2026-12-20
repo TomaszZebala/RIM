@@ -1,7 +1,7 @@
 // bram_axis_reader.v
 // BRAM_IN (BMG port B, native, 32-bit) -> AXI-Stream master
-// Wariant A: 32-bit slowo = 2x 16-bit probki, jedno slowo => 2 bity strumienia.
-// Babel podczas ladowania slowa (bez prefetch).
+// Wariant A: 32-bit slowo = 2x 16-bit probki, jedno slowo => 2 beaty (transfery) strumienia.
+// Babel (przerwa w strumieniu) podczas ladowania slowa (bez prefetch).
 // Nieparzyste COUNT: ostatnie slowo tylko dolna probka + TLAST; gorna ignorowana.
 //
 // Single clock domain (stream clock == BMG port B clock). No CDC.
@@ -13,7 +13,7 @@
 module bram_axis_reader #(
     parameter integer ADDR_W       = 11,   // adres slowa 32-bit w BRAM_IN (2048 slow = 4096 probek)
     parameter integer COUNT_W      = 25,
-    parameter integer BMG_OUT_REG  = 1
+    parameter integer BMG_OUT_REG  = 0     // bram_axil_in ma odczyt 1-cyklowy
 )(
     input  wire                 clk,
     input  wire                 rst_n,

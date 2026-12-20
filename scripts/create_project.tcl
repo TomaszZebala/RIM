@@ -70,6 +70,9 @@ generate_target all $bd_file
 set wrapper [make_wrapper -files $bd_file -top]
 add_files -norecurse $wrapper
 set_property top ${bd_name}_wrapper [current_fileset]
+if {[llength [get_files -quiet -of_objects [get_filesets sim_1] tb_student_block.sv]] > 0} {
+    set_property top tb_student_block [get_filesets sim_1]
+}
 update_compile_order -fileset sources_1
 
 puts "INFO: Projekt gotowy: [file join $build_dir $proj_name.xpr]"

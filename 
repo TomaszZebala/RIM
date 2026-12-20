@@ -1,0 +1,118 @@
+[1mdiff --git a/README.md b/README.md[m
+[1mindex 0786d1b..00203a5 100644[m
+[1m--- a/README.md[m
+[1m+++ b/README.md[m
+[36m@@ -89,13 +89,11 @@[m [mps7_init[m
+ ps7_post_config[m
+ [m
+ mrd -force 0x4000000C                 ;# ID -> C0FFEE03[m
+[31m-mwr -force 0x40002000 {0x00020001 0x00040003 0x00060005 0x00080007 0x000A0009 0x000C000B 0x000E000D 0x0010000F}[m
+[31m-mwr -force 0x40000004 16              ;# COUNT = 16 próbek[m
+[31m-mwr -force 0x40000000 1               ;# START[m
+[31m-mrd -force 0x40000008                 ;# STATUS -> 00000102 (done, out_count = 16)[m
+[31m-mrd -force 0x40004000 8               ;# wynik (dla bloku +1: 00030002 00050004 ...)[m
+ ```[m
+ [m
+[32m+[m[32mDalej zapis ramki, START i odczyt wyniku – konkretny przykład dla SHAKE jest w sekcji[m
+[32m+[m[32m[Blok studenta: SHAKE128 / SHAKE256](#blok-studenta-shake128--shake256).[m
+[32m+[m
+ ## Interfejs bloku studenta[m
+ [m
+ ```verilog[m
+[36m@@ -131,8 +129,10 @@[m [mRamka wejściowa (N próbek):[m
+ | 2–3 | – | zarezerwowane, `0` |[m
+ | 4…N-1 | wiadomość | bajty little-endian (`bajt 0` = bity `[7:0]` próbki 4) |[m
+ [m
+[31m-Na wyjściu pojawia się dokładnie `4·L` próbek: pierwsze `8·L` bajtów wyniku SHAKE.[m
+[31m-`L = 0` nie daje wyniku (i nie ustawia `done`), a `L > 1024` przepełnia BRAM_OUT.[m
+[32m+[m[32mNa wyjściu pojawia się dokładnie `4·L` próbek: pierwsze `8·L` bajtów wyniku SHAKE,[m
+[32m+[m[32mczyli `L·2` słów 32-bit w BRAM_OUT. Dla `L = 1024` `out_count` w STATUS wynosi `0`[m
+[32m+[m[32m(= 4096, patrz niżej). `L = 0` nie daje wyniku (i nie ustawia `done`), a `L > 1024`[m
+[32m+[m[32mprzepełnia BRAM_OUT.[m
+ Wiadomość może mieć do `4096 − 4` próbek, czyli 8184 bajty.[m
+ [m
+ Przykład: SHAKE128("abc"), 32 bajty wyniku (`L = 4`, `M = 1`, `ODD = 1`, N = 6 próbek):[m
+[36m@@ -146,9 +146,15 @@[m [mmrd -force 0x40004000 8               ;# 2d098158 5cbf18d8 b7dda3f8 a7cbfb93 c5d[m
+                                       ;# = bajty 58 81 09 2d d8 18 bf 5c ... (SHAKE128("abc"))[m
+ ```[m
+ [m
+[31m-Symulacja: `sim/tb_student_block.sv` porównuje wynik z `hashlib` (wektory z[m
+[31m-`sim/gen_vectors.py` → `sim/vectors.hex`), w tym ramki o długości granicznej dla rate[m
+[31m-i wynik 4096 próbek. W projekcie z `create_project.tcl` testbench jest w `sim_1`.[m
+[32m+[m[32mSymulacja (wektory z `hashlib`: `sim/gen_vectors.py` → `sim/vectors.hex`, w tym ramki[m
+[32m+[m[32mo długości granicznej dla rate i wynik 4096 próbek):[m
+[32m+[m
+[32m+[m[32m| Testbench | Zakres |[m
+[32m+[m[32m|---|---|[m
+[32m+[m[32m| `sim/tb_student_block.sv` | sam `student_block`, losowe przerwy na wejściu i losowe `m_axis_tready` |[m
+[32m+[m[32m| `sim/tb_system.sv` | cała część PL połączona jak w BD; zapis BRAM_IN, COUNT, START, STATUS i odczyt BRAM_OUT przez AXI-Lite, tak jak robi to PS |[m
+[32m+[m
+[32m+[m[32mW projekcie z `create_project.tcl` oba testbenche są w `sim_1` (domyślny top: `tb_student_block`).[m
+ [m
+ ## Ograniczenia i pułapki[m
+ [m
+[36m@@ -205,7 +211,7 @@[m [mvivado build/rim_proj.xpr                          # otwiera gotowy projekt w GU[m
+ Windows / bez terminala: uruchom Vivado → *Tools → Run Tcl Script…* →[m
+ wybierz `scripts/create_project.tcl`. Projekt otworzy się sam.[m
+ [m
+[31m-Skrypt tworzy projekt w `build/`, dodaje pliki z `hdl/`, odtwarza block design,[m
+[32m+[m[32mSkrypt tworzy projekt w `build/`, dodaje pliki z `hdl/` i `sim/`, odtwarza block design,[m
+ generuje wrapper i ustawia go jako top. Potem *Generate Bitstream* jak zwykle.[m
+ [m
+ ### Krok 2b – pełny build bez GUI[m
+[36m@@ -233,7 +239,8 @@[m [musuń katalog `build/` i uruchom skrypt ponownie.[m
+ [m
+ | Ścieżka | Zawartość |[m
+ |---|---|[m
+[31m-| `hdl/` | źródła Verilog (moduły wstawiane do BD jako *module reference*) |[m
+[32m+[m[32m| `hdl/` | źródła Verilog/SystemVerilog (moduły wstawiane do BD jako *module reference*) |[m
+[32m+[m[32m| `sim/` | testbenche i wektory testowe SHAKE |[m
+ | `bd/rim_proj_hw.tcl` | block design zapisany jako Tcl (`write_bd_tcl`) |[m
+ | `scripts/create_project.tcl` | tworzy projekt w `build/` |[m
+ | `scripts/build.tcl` | synteza, implementacja, bitstream, eksport `.xsa` |[m
+[36m@@ -255,5 +262,7 @@[m [msource /sciezka/do/RIM/scripts/export_bd.tcl[m
+ Skrypt nadpisze `bd/rim_proj_hw.tcl`. Potem commit tego pliku. Dobrze jest sprawdzić, czy[m
+ po usunięciu `build/` projekt odtwarza się poprawnie.[m
+ [m
+[31m-**Nowe pliki.** Nowy moduł `.v` wrzuć do `hdl/`. Skrypt dodaje wszystkie `*.v` z tego katalogu.[m
+[32m+[m[32m**Nowe pliki.** Nowy moduł `.v`/`.sv` wrzuć do `hdl/`. Skrypt dodaje wszystkie `*.v` i `*.sv`[m
+[32m+[m[32mz tego katalogu, a testbenche `*.sv` z `sim/` do `sim_1`. Moduł wstawiany do BD jako[m
+[32m+[m[32m*module reference* musi być w Verilogu (`.v`); moduły podrzędne mogą być w SystemVerilogu.[m
+ Ograniczenia `.xdc` wrzuć do `constrs/` (skrypt doda je, jeśli katalog istnieje).[m
+[1mdiff --git a/hdl/bram_axis_reader.v b/hdl/bram_axis_reader.v[m
+[1mindex 800eb6b..8fa7ec0 100644[m
+[1m--- a/hdl/bram_axis_reader.v[m
+[1m+++ b/hdl/bram_axis_reader.v[m
+[36m@@ -1,7 +1,7 @@[m
+ // bram_axis_reader.v[m
+ // BRAM_IN (BMG port B, native, 32-bit) -> AXI-Stream master[m
+[31m-// Wariant A: 32-bit slowo = 2x 16-bit probki, jedno slowo => 2 bity strumienia.[m
+[31m-// Babel podczas ladowania slowa (bez prefetch).[m
+[32m+[m[32m// Wariant A: 32-bit slowo = 2x 16-bit probki, jedno slowo => 2 beaty (transfery) strumienia.[m
+[32m+[m[32m// Babel (przerwa w strumieniu) podczas ladowania slowa (bez prefetch).[m
+ // Nieparzyste COUNT: ostatnie slowo tylko dolna probka + TLAST; gorna ignorowana.[m
+ //[m
+ // Single clock domain (stream clock == BMG port B clock). No CDC.[m
+[36m@@ -13,7 +13,7 @@[m
+ module bram_axis_reader #([m
+     parameter integer ADDR_W       = 11,   // adres slowa 32-bit w BRAM_IN (2048 slow = 4096 probek)[m
+     parameter integer COUNT_W      = 25,[m
+[31m-    parameter integer BMG_OUT_REG  = 1[m
+[32m+[m[32m    parameter integer BMG_OUT_REG  = 0     // bram_axil_in ma odczyt 1-cyklowy[m
+ )([m
+     input  wire                 clk,[m
+     input  wire                 rst_n,[m
+[1mdiff --git a/scripts/create_project.tcl b/scripts/create_project.tcl[m
+[1mindex 9ff1866..3bc10db 100644[m
+[1m--- a/scripts/create_project.tcl[m
+[1m+++ b/scripts/create_project.tcl[m
+[36m@@ -70,6 +70,9 @@[m [mgenerate_target all $bd_file[m
+ set wrapper [make_wrapper -files $bd_file -top][m
+ add_files -norecurse $wrapper[m
+ set_property top ${bd_name}_wrapper [current_fileset][m
+[32m+[m[32mif {[llength [get_files -quiet -of_objects [get_filesets sim_1] tb_student_block.sv]] > 0} {[m
+[32m+[m[32m    set_property top tb_student_block [get_filesets sim_1][m
+[32m+[m[32m}[m
+ update_compile_order -fileset sources_1[m
+ [m
+ puts "INFO: Projekt gotowy: [file join $build_dir $proj_name.xpr]"[m
