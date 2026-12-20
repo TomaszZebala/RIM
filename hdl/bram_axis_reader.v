@@ -11,7 +11,7 @@
 `default_nettype none
 
 module bram_axis_reader #(
-    parameter integer ADDR_W       = 12,
+    parameter integer ADDR_W       = 11,   // adres slowa 32-bit w BRAM_IN (2048 slow = 4096 probek)
     parameter integer COUNT_W      = 25,
     parameter integer BMG_OUT_REG  = 1
 )(

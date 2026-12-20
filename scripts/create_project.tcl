@@ -45,7 +45,14 @@ set_property target_language    Verilog [current_project]
 set_property simulator_language Mixed   [current_project]
 
 # --- Zrodla HDL (moduly uzywane w BD jako module reference) -----------------
-add_files -norecurse [glob [file join $repo_dir hdl *.v]]
+add_files -norecurse [glob [file join $repo_dir hdl *.v] [file join $repo_dir hdl *.sv]]
+
+# --- Symulacja (testbench bloku studenta) -----------------------------------
+set sim_files [glob -nocomplain [file join $repo_dir sim *.sv]]
+if {[llength $sim_files] > 0} {
+    add_files -fileset sim_1 -norecurse $sim_files
+    add_files -fileset sim_1 -norecurse [file join $repo_dir sim vectors.hex]
+}
 update_compile_order -fileset sources_1
 
 # --- Ograniczenia (jesli kiedys sie pojawia) --------------------------------
