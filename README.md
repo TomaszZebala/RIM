@@ -1,83 +1,92 @@
-# RIM – otoczka testowa dla bloku studenta (Zynq-7000)
+# RIM – SHAKE128 / SHAKE256 na Zynq-7000
 
-Otoczka pozwala przepuścić ramkę próbek z PS przez blok studenta i odczytać wynik.
-Dane trafiają do pamięci przez AXI-Lite, bez DMA.
+Implementacja SHAKE128 i SHAKE256 (Keccak-f[1600]) w części programowalnej układu Zynq-7000
+wraz ze środowiskiem w Vivado, które pozwala obliczyć skrót z poziomu procesora (PS).
+PS zapisuje ramkę (nagłówek + wiadomość) do pamięci przez AXI-Lite, uruchamia obliczenie
+i odczytuje wynik. Ścieżka danych w PL ma szerokość 64 bitów, tak jak rdzeń Keccak, bez DMA.
 
 ```mermaid
 flowchart LR
     PS["<b>PS</b><br/>ARM Cortex-A9"]
 
-    subgraph PL["PL – jedna domena zegarowa"]
+    subgraph PL["PL – jedna domena zegarowa, 50 MHz"]
         direction LR
         CTRL["<b>axis_ctrl</b><br/>CTRL · COUNT<br/>STATUS · ID"]
-        BIN[("<b>BRAM_IN</b><br/>2048 × 32 b")]
-        RD["<b>bram_axis_reader</b><br/>1 słowo → 2 próbki"]
-        STU["<b>student_block</b><br/>SHAKE128/256"]
+        BIN[("<b>BRAM_IN</b><br/>1024 × 64 b")]
+        RD["<b>bram_axis_reader</b><br/>słowa 64 b + tkeep"]
+        KEC["<b>Keccak_wrapper</b><br/>SHAKE128/256"]
         WR["<b>write_fsm</b><br/>licznik · done"]
-        BOUT[("<b>BRAM_OUT</b><br/>2048 × 32 b")]
+        BOUT[("<b>BRAM_OUT</b><br/>1024 × 64 b")]
 
-        BIN -- "32 b" --> RD
-        RD -- "AXIS 16 b" --> STU
-        STU -- "AXIS 16 b" --> WR
-        WR -- "16 b / próbka" --> BOUT
+        BIN -- "64 b" --> RD
+        RD -- "AXIS 64 b" --> KEC
+        KEC -- "AXIS 64 b" --> WR
+        WR -- "64 b" --> BOUT
         CTRL -. "START, COUNT" .-> RD
         CTRL -. "START" .-> WR
         RD -. "running" .-> CTRL
-        WR -. "done, out_count" .-> CTRL
+        WR -. "done, overflow, out_count" .-> CTRL
     end
 
     PS == "AXI-Lite<br/>0x4000_0000" ==> CTRL
     PS == "AXI-Lite (zapis)<br/>0x4000_2000" ==> BIN
     BOUT == "AXI-Lite (odczyt)<br/>0x4000_4000" ==> PS
 
-    classDef stu fill:#ffe9a8,stroke:#c99a00,stroke-width:2px,color:#000
+    classDef kec fill:#ffe9a8,stroke:#c99a00,stroke-width:2px,color:#000
     classDef mem fill:#dbeafe,stroke:#3b82f6,color:#000
-    class STU stu
+    class KEC kec
     class BIN,BOUT mem
 ```
 
-Linie ciągłe pokazują przepływ danych, a przerywane sygnały sterujące i statusowe. Żółty blok podmienia student.
+Linie ciągłe pokazują przepływ danych, a przerywane sygnały sterujące i statusowe.
 
 ## Mapa adresowa
 
 | Blok | Adres bazowy | Rozmiar |
 |---|---|---|
 | `axis_ctrl_v3_0_0` (rejestry) | `0x4000_0000` | 4 KB |
-| `bram_axil_in_0` (BRAM_IN) | `0x4000_2000` | 8 KB = 2048 słów = 4096 próbek |
-| `bram_axil_out_0` (BRAM_OUT) | `0x4000_4000` | 8 KB = 2048 słów = 4096 próbek |
+| `bram_axil_in_0` (BRAM_IN) | `0x4000_2000` | 8 KB = 1024 słowa 64-bit |
+| `bram_axil_out_0` (BRAM_OUT) | `0x4000_4000` | 8 KB = 1024 słowa 64-bit |
+
+PS widzi obie pamięci jako ciągły bufor bajtów w kolejności little-endian i dostęp do nich
+jest 32-bitowy: słowo 32-bit pod adresem `8k` to bity `[31:0]`, a pod `8k+4` bity `[63:32]`
+słowa 64-bit numer `k`.
 
 ## Rejestry `axis_ctrl` (offset od `0x4000_0000`)
 
 | Offset | Nazwa | Dostęp | Opis |
 |---|---|---|---|
 | `0x00` | CTRL | W | bit 0 = START (zapis `1` generuje impuls, bit sam się kasuje) |
-| `0x04` | COUNT | R/W | liczba **próbek** (nie słów) do wysłania, 1…4096 |
-| `0x08` | STATUS | R | bit 0 `running`, bit 1 `done`, bit 2 `overflow`, bity [15:4] `out_count` (liczba próbek wyniku) |
-| `0x0C` | ID | R | `0xC0FFEE03` – sprawdzenie, czy wgrany jest właściwy bitstream |
+| `0x04` | COUNT | R/W | długość ramki wejściowej **w bajtach** (nagłówek + wiadomość), 1…8192 |
+| `0x08` | STATUS | R | bit 0 `running`, bit 1 `done`, bit 2 `overflow`, bity [15:4] `out_count` (liczba słów 64-bit wyniku) |
+| `0x0C` | ID | R | `0xC0FFEE04` – sprawdzenie, czy wgrany jest właściwy bitstream |
 
-## Format danych
+## Ramka wejściowa
 
-Próbki są **16-bitowe**, po **dwie w jednym słowie 32-bit**. Młodsza połówka idzie pierwsza:
+| Bajty | Pole | Opis |
+|---|---|---|
+| 0–1 (bity 15-0 nagłówka) | `L` | liczba 64-bitowych słów wyniku, 1…1024 |
+| 2, bit 0 (bit 16 nagłówka) | `M` | `1` = SHAKE128, `0` = SHAKE256 |
+| 2–7 (bity 63-17) | – | zarezerwowane, `0` |
+| 8…COUNT-1 | wiadomość | bajty wiadomości w kolejności little-endian |
 
-```
-słowo k = (próbka[2k+1] << 16) | próbka[2k]
-```
-
-Przykład dla próbek `1, 2, 3, 4` w BRAM_IN: `0x00020001`, `0x00040003`.
-
-W ten sam sposób spakowany jest wynik w BRAM_OUT. Interpretacja 16 bitów (unsigned czy signed U2) należy do studenta, bo otoczka przenosi surowe bity.
+Wiadomość może mieć dowolną liczbę bajtów, od 0 do 8184. `bram_axis_reader` ustawia
+`tkeep` ostatniego słowa na podstawie COUNT, więc nie trzeba niczego dopełniać.
+Na wyjściu pojawia się dokładnie `L` słów 64-bit, czyli pierwsze `8·L` bajtów wyniku SHAKE.
 
 ## Procedura uruchomienia
 
-1. Zapisz spakowane próbki do BRAM_IN od `0x4000_2000`.
-2. Zapisz liczbę próbek N do COUNT (`0x4000_0004`).
+1. Zapisz ramkę do BRAM_IN od `0x4000_2000` (słowa 32-bit, little-endian).
+2. Zapisz długość ramki w bajtach do COUNT (`0x4000_0004`).
 3. Zapisz `1` do CTRL (`0x4000_0000`).
 4. Odpytuj STATUS (`0x4000_0008`), aż bit 1 (`done`) będzie równy `1`.
-5. Odczytaj `out_count = (STATUS >> 4) & 0xFFF`, a następnie `ceil(out_count / 2)` słów z BRAM_OUT od `0x4000_4000`.
+5. Odczytaj `out_count = (STATUS >> 4) & 0xFFF`, a następnie `2·out_count` słów 32-bit z BRAM_OUT od `0x4000_4000`.
 
 `done` pozostaje ustawione do następnego START. Kolejny START wydaj dopiero po `done`, bo w trakcie przetwarzania jest ignorowany.
 
 ## Przykład – XSDB (JTAG)
+
+SHAKE128("abc"), 32 bajty wyniku: `L = 4`, `M = 1`, COUNT = 8 + 3 = 11 bajtów.
 
 ```tcl
 connect
@@ -88,80 +97,54 @@ source /tmp/xsa/ps7_init.tcl          ;# unzip <bd>_wrapper.xsa -d /tmp/xsa
 ps7_init
 ps7_post_config
 
-mrd -force 0x4000000C                 ;# ID -> C0FFEE03
-```
-
-Dalej zapis ramki, START i odczyt wyniku – konkretny przykład dla SHAKE jest w sekcji
-[Blok studenta: SHAKE128 / SHAKE256](#blok-studenta-shake128--shake256).
-
-## Interfejs bloku studenta
-
-```verilog
-module student_block (
-    input  wire        clk, resetn,
-    input  wire [15:0] s_axis_tdata,  input  wire s_axis_tvalid,
-    output wire        s_axis_tready, input  wire s_axis_tlast,
-    output wire [15:0] m_axis_tdata,  output wire m_axis_tvalid,
-    input  wire        m_axis_tready, output wire m_axis_tlast
-);
-```
-
-Wymagania:
-- **Wejście** to N próbek. `s_axis_tlast` jest ustawiony przy ostatniej. Blok może wstrzymywać wejście, ustawiając `s_axis_tready = 0`.
-- **Wyjście** może mieć dowolne opóźnienie i dowolną liczbę próbek (≤ 4096). Blok **musi** ustawić `m_axis_tlast` na ostatniej próbce wyniku. Bez tego `done` nigdy się nie pojawi.
-- `m_axis_tready` jest zawsze równe `1`, ponieważ wyjście nie jest wstrzymywane. Każdy takt z `m_axis_tvalid = 1` to zapisana próbka.
-- Cały system pracuje w jednej domenie zegarowej (`clk` = zegar AXI z PS), bez CDC.
-
-## Blok studenta: SHAKE128 / SHAKE256
-
-`student_block` zawiera rdzeń `Keccak1600` (AXI-Stream 64 bit) i dwie przejściówki:
-4 próbki 16 bit → słowo 64 bit na wejściu i słowo 64 bit → 4 próbki na wyjściu,
-zawsze młodsza próbka pierwsza. Z punktu widzenia PS BRAM_IN i BRAM_OUT są więc
-zwykłym buforem bajtów w kolejności little-endian.
-
-Ramka wejściowa (N próbek):
-
-| Próbki | Pole | Opis |
-|---|---|---|
-| 0 | `L` | liczba 64-bitowych słów wyniku, 1…1024 (wynik = `4·L` próbek) |
-| 1, bit 0 | `M` | `1` = SHAKE128, `0` = SHAKE256 |
-| 1, bit 1 | `ODD` | `1` = wiadomość ma nieparzystą liczbę bajtów, starszy bajt ostatniej próbki jest pomijany |
-| 2–3 | – | zarezerwowane, `0` |
-| 4…N-1 | wiadomość | bajty little-endian (`bajt 0` = bity `[7:0]` próbki 4) |
-
-Na wyjściu pojawia się dokładnie `4·L` próbek: pierwsze `8·L` bajtów wyniku SHAKE,
-czyli `L·2` słów 32-bit w BRAM_OUT. Dla `L = 1024` `out_count` w STATUS wynosi `0`
-(= 4096, patrz niżej). `L = 0` nie daje wyniku (i nie ustawia `done`), a `L > 1024`
-przepełnia BRAM_OUT.
-Wiadomość może mieć do `4096 − 4` próbek, czyli 8184 bajty.
-
-Przykład: SHAKE128("abc"), 32 bajty wyniku (`L = 4`, `M = 1`, `ODD = 1`, N = 6 próbek):
-
-```tcl
-mwr -force 0x40002000 {0x00030004 0x00000000 0x00636261}
-mwr -force 0x40000004 6               ;# COUNT = 6 próbek
+mrd -force 0x4000000C                 ;# ID -> C0FFEE04
+mwr -force 0x40002000 {0x00010004 0x00000000 0x00636261}
+mwr -force 0x40000004 11              ;# COUNT = 11 bajtów
 mwr -force 0x40000000 1               ;# START
-mrd -force 0x40000008                 ;# STATUS -> 00000102 (done, out_count = 16)
+mrd -force 0x40000008                 ;# STATUS -> 00000042 (done, out_count = 4)
 mrd -force 0x40004000 8               ;# 2d098158 5cbf18d8 b7dda3f8 a7cbfb93 c5d59740 5fd3a626 5133b897 c82c0f94
                                       ;# = bajty 58 81 09 2d d8 18 bf 5c ... (SHAKE128("abc"))
 ```
 
-Symulacja (wektory z `hashlib`: `sim/gen_vectors.py` → `sim/vectors.hex`, w tym ramki
-o długości granicznej dla rate i wynik 4096 próbek):
+Porównanie: `echo -n abc | openssl dgst -shake128 -xoflen 32`.
+
+## Moduł SHAKE
+
+`Keccak_wrapper.v` i `Keccak1600.sv` są dokładnymi kopiami plików z katalogu `RTL/`.
+Moduł jest wstawiony do BD jako *module reference* (`Keccak_wrapper_0`) i ma interfejsy
+AXI4-Stream 64 bit z `tkeep`:
+
+```verilog
+module Keccak_wrapper (
+    input  wire aclk, aresetn,
+    input  wire        s_axis_tvalid, input wire [7:0] s_axis_tkeep, input wire s_axis_tlast,
+    input  wire [63:0] s_axis_tdata,  output wire s_axis_tready,
+    output wire [63:0] m_axis_tdata,  input  wire m_axis_tready,
+    output wire        m_axis_tvalid, output wire m_axis_tlast, output wire [7:0] m_axis_tkeep
+);
+```
+
+Rdzeń wykonuje jedną rundę permutacji na takt (24 takty na permutację), przyjmuje jedno
+słowo wiadomości na takt w stanie `ABSORB` i wysyła jedno słowo wyniku na takt w stanie `SQUEEZE`.
+
+## Symulacja
+
+Wektory testowe generuje `sim/gen_vectors.py` (`hashlib`) do `sim/vectors.hex`: 52 ramki,
+oba warianty, pusta wiadomość, długości wokół granicy bloku (rate), wiadomości do 8184 bajtów
+i wynik 1024 słów.
 
 | Testbench | Zakres |
 |---|---|
-| `sim/tb_student_block.sv` | sam `student_block`, losowe przerwy na wejściu i losowe `m_axis_tready` |
-| `sim/tb_system.sv` | cała część PL połączona jak w BD; zapis BRAM_IN, COUNT, START, STATUS i odczyt BRAM_OUT przez AXI-Lite, tak jak robi to PS |
+| `sim/tb_keccak.sv` | sam `Keccak_wrapper`, losowe przerwy na wejściu i losowe `m_axis_tready` |
+| `sim/tb_system.sv` | cała część PL połączona jak w BD; zapis BRAM_IN, COUNT, START, STATUS i odczyt BRAM_OUT przez AXI-Lite, tak jak robi to PS; wypisuje liczbę taktów START → done |
 
-W projekcie z `create_project.tcl` oba testbenche są w `sim_1` (domyślny top: `tb_student_block`).
+W projekcie z `create_project.tcl` oba testbenche są w `sim_1` (domyślny top: `tb_keccak`).
 
 ## Ograniczenia i pułapki
 
-- **Maksymalnie 4096 próbek** na wejściu i na wyjściu. Przy większym COUNT reader zaczyna czytać BRAM_IN od początku. Dłuższy wynik nadpisuje BRAM_OUT od początku, a flaga `overflow` się **nie** ustawia.
-- **`out_count` = 0 oznacza 4096 próbek**, bo pole ma 12 bitów.
-- **BRAM_OUT jest tylko do odczytu z PS.** Zapisy są przyjmowane, ale ignorowane, więc pamięci nie da się wyzerować przed testem. O tym, ile słów wyniku jest aktualnych, mówi tylko `out_count`.
-- **Nieparzyste N:** ostatnie słowo wejścia ma używaną tylko młodszą połówkę. W ostatnim słowie wyniku starsza połówka zawiera dane z poprzedniego uruchomienia.
+- **Maksymalnie 8192 bajty** ramki (1024 słowa) i **1024 słowa** wyniku. Przy większym COUNT reader czyta BRAM_IN od początku. Słowa wyniku ponad 1024 nie są zapisywane, a w STATUS ustawia się `overflow`.
+- **`L = 0`** nie daje wyniku, więc `done` się nie pojawi.
+- **BRAM_OUT jest tylko do odczytu z PS.** Zapisy są przyjmowane, ale ignorowane, więc pamięci nie da się wyzerować. O tym, ile słów wyniku jest aktualnych, mówi tylko `out_count`.
 - **COUNT = 0:** reader nie startuje, a `write_fsm` czeka na `tlast`. `done` się nie pojawi, aż wydasz START z poprawnym COUNT.
 - Po zmianach tylko w PL wystarczy wgrać nowy bitstream. `ps7_init` trzeba powtórzyć dopiero po zmianie konfiguracji PS.
 
@@ -170,12 +153,12 @@ W projekcie z `create_project.tcl` oba testbenche są w `sim_1` (domyślny top: 
 | Plik (`hdl/`) | Rola |
 |---|---|
 | `axis_ctrl_v3_0.v` | rejestry CTRL/COUNT/STATUS/ID (AXI-Lite) |
-| `bram_axil_in.v` | BRAM_IN: zapis z PS (AXI-Lite), odczyt przez reader (port natywny) |
-| `bram_axis_reader.v` | BRAM_IN → AXI-Stream 16 bit, rozpakowuje 2 próbki ze słowa |
-| `student_block.v` | blok studenta: SHAKE128/256, przejściówki 16 ↔ 64 bit wokół rdzenia |
-| `Keccak1600.sv` | rdzeń Keccak-f[1600] + padding SHAKE, AXI-Stream 64 bit (1 runda / takt) |
-| `write_fsm.v` | AXI-Stream → BRAM_OUT, liczy próbki, ustawia `done` |
-| `bram_axil_out.v` | BRAM_OUT: zapis z `write_fsm`, pakowanie 2 próbek w słowo, odczyt z PS |
+| `bram_axil_in.v` | BRAM_IN 1024 × 64 b: zapis z PS (AXI-Lite 32 b), odczyt przez reader (port natywny 64 b) |
+| `bram_axis_reader.v` | BRAM_IN → AXI-Stream 64 bit, `tkeep` i `tlast` na ostatnim słowie |
+| `Keccak_wrapper.v` | moduł SHAKE wstawiany do BD (kopia z `RTL/`) |
+| `Keccak1600.sv` | rdzeń Keccak-f[1600] + padding SHAKE (kopia z `RTL/`) |
+| `write_fsm.v` | AXI-Stream 64 bit → BRAM_OUT, liczy słowa, ustawia `done` i `overflow` |
+| `bram_axil_out.v` | BRAM_OUT 1024 × 64 b: zapis z `write_fsm`, odczyt z PS (AXI-Lite 32 b) |
 
 ## Budowanie projektu
 

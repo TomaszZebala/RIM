@@ -4,13 +4,14 @@
 //
 //  Register map:
 //    0x00 CTRL   [0]=START (W1P, self-clear), [31:1] scratch R/W
-//    0x04 COUNT  [24:0] R/W
-//    0x08 STATUS [0]=running [1]=done [2]=overflow [15:4]=out_count (RO)
-//    0x0C ID     0xC0FFEE03 (RO)
+//    0x04 COUNT  [24:0] R/W - dlugosc ramki wejsciowej w bajtach (1..8192)
+//    0x08 STATUS [0]=running [1]=done [2]=overflow
+//                [15:4]=out_count - liczba slow 64-bit wyniku (RO)
+//    0x0C ID     0xC0FFEE04 (RO)
 //
 //  Wpiecie w Block Design:
-//    - start_pulse -> OBU fsm (replay_fsm i write_fsm), jeden net
-//    - status_running <- replay_fsm
+//    - start_pulse -> bram_axis_reader i write_fsm, jeden net
+//    - status_running <- bram_axis_reader (busy)
 //    - status_done, overflow, out_count <- write_fsm
 //    - done/overflow czyszczone przez write_fsm przy START (S_IDLE)
 // ============================================================================
@@ -55,7 +56,7 @@ module axis_ctrl_v3_0 #
     localparam integer DW                = C_S00_AXI_DATA_WIDTH;
     localparam integer ADDR_LSB          = (DW/32) + 1;
     localparam integer OPT_MEM_ADDR_BITS = 1;
-    localparam [31:0]  ID_VALUE          = 32'hC0FF_EE03;  // "coffee", rev 03
+    localparam [31:0]  ID_VALUE          = 32'hC0FF_EE04;  // "coffee", rev 04 (sciezka 64-bit)
 
     // ---------------- AXI state ----------------
     reg [C_S00_AXI_ADDR_WIDTH-1:0] axi_awaddr;

@@ -2,7 +2,7 @@
 proc cr_bd_rim_proj_hw { parentCell } {
 # The design that will be created by this Tcl proc contains the following 
 # module references:
-# axis_ctrl_v3_0, bram_axil_out, write_fsm, bram_axil_in, bram_axis_reader, student_block
+# axis_ctrl_v3_0, bram_axil_out, write_fsm, bram_axil_in, bram_axis_reader, Keccak_wrapper
 
 
 
@@ -53,7 +53,7 @@ proc cr_bd_rim_proj_hw { parentCell } {
   write_fsm\
   bram_axil_in\
   bram_axis_reader\
-  student_block\
+  Keccak_wrapper\
   "
 
    set list_mods_missing ""
@@ -511,13 +511,13 @@ proc cr_bd_rim_proj_hw { parentCell } {
      return 1
    }
   
-  # Create instance: student_block_0, and set properties
-  set block_name student_block
-  set block_cell_name student_block_0
-  if { [catch {set student_block_0 [create_bd_cell -type module -reference $block_name $block_cell_name] } errmsg] } {
+  # Create instance: Keccak_wrapper_0, and set properties
+  set block_name Keccak_wrapper
+  set block_cell_name Keccak_wrapper_0
+  if { [catch {set Keccak_wrapper_0 [create_bd_cell -type module -reference $block_name $block_cell_name] } errmsg] } {
      catch {common::send_gid_msg -ssname BD::TCL -id 2095 -severity "ERROR" "Unable to add referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
      return 1
-   } elseif { $student_block_0 eq "" } {
+   } elseif { $Keccak_wrapper_0 eq "" } {
      catch {common::send_gid_msg -ssname BD::TCL -id 2096 -severity "ERROR" "Unable to referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
      return 1
    }
@@ -526,11 +526,11 @@ proc cr_bd_rim_proj_hw { parentCell } {
   connect_bd_intf_net -intf_net axi_smc_M00_AXI [get_bd_intf_pins axi_smc/M00_AXI] [get_bd_intf_pins axis_ctrl_v3_0_0/s00_axi]
   connect_bd_intf_net -intf_net axi_smc_M01_AXI [get_bd_intf_pins axi_smc/M01_AXI] [get_bd_intf_pins bram_axil_in_0/S_AXI]
   connect_bd_intf_net -intf_net axi_smc_M02_AXI [get_bd_intf_pins axi_smc/M02_AXI] [get_bd_intf_pins bram_axil_out_0/S_AXI]
-  connect_bd_intf_net -intf_net bram_axis_reader_0_m [get_bd_intf_pins bram_axis_reader_0/m] [get_bd_intf_pins student_block_0/s_axis]
+  connect_bd_intf_net -intf_net bram_axis_reader_0_m [get_bd_intf_pins bram_axis_reader_0/m] [get_bd_intf_pins Keccak_wrapper_0/s_axis]
   connect_bd_intf_net -intf_net processing_system7_0_DDR [get_bd_intf_ports DDR] [get_bd_intf_pins processing_system7_0/DDR]
   connect_bd_intf_net -intf_net processing_system7_0_FIXED_IO [get_bd_intf_ports FIXED_IO] [get_bd_intf_pins processing_system7_0/FIXED_IO]
   connect_bd_intf_net -intf_net processing_system7_0_M_AXI_GP0 [get_bd_intf_pins processing_system7_0/M_AXI_GP0] [get_bd_intf_pins axi_smc/S00_AXI]
-  connect_bd_intf_net -intf_net student_block_0_m_axis [get_bd_intf_pins student_block_0/m_axis] [get_bd_intf_pins write_fsm_0/stu]
+  connect_bd_intf_net -intf_net Keccak_wrapper_0_m_axis [get_bd_intf_pins Keccak_wrapper_0/m_axis] [get_bd_intf_pins write_fsm_0/stu]
 
   # Create port connections
   connect_bd_net -net axis_ctrl_v3_0_0_count  [get_bd_pins axis_ctrl_v3_0_0/count] \
@@ -554,7 +554,7 @@ proc cr_bd_rim_proj_hw { parentCell } {
   [get_bd_pins bram_axil_in_0/S_AXI_ACLK] \
   [get_bd_pins bram_axil_out_0/S_AXI_ACLK] \
   [get_bd_pins bram_axis_reader_0/clk] \
-  [get_bd_pins student_block_0/clk] \
+  [get_bd_pins Keccak_wrapper_0/aclk] \
   [get_bd_pins write_fsm_0/clk]
   connect_bd_net -net processing_system7_0_FCLK_RESET0_N  [get_bd_pins processing_system7_0/FCLK_RESET0_N] \
   [get_bd_pins rst_ps7_0_50M/ext_reset_in]
@@ -563,11 +563,11 @@ proc cr_bd_rim_proj_hw { parentCell } {
   [get_bd_pins axi_smc/aresetn] \
   [get_bd_pins bram_axil_in_0/S_AXI_ARESETN] \
   [get_bd_pins bram_axil_out_0/S_AXI_ARESETN] \
-  [get_bd_pins student_block_0/resetn] \
+  [get_bd_pins Keccak_wrapper_0/aresetn] \
   [get_bd_pins write_fsm_0/resetn] \
   [get_bd_pins bram_axis_reader_0/rst_n]
   connect_bd_net -net write_fsm_0_bram_addr_a  [get_bd_pins write_fsm_0/bram_addr_a] \
-  [get_bd_pins bram_axil_out_0/addra_smp]
+  [get_bd_pins bram_axil_out_0/addra]
   connect_bd_net -net write_fsm_0_bram_din_a  [get_bd_pins write_fsm_0/bram_din_a] \
   [get_bd_pins bram_axil_out_0/dina]
   connect_bd_net -net write_fsm_0_bram_en_a  [get_bd_pins write_fsm_0/bram_en_a] \

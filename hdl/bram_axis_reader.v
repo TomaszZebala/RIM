@@ -1,113 +1,97 @@
 // bram_axis_reader.v
-// BRAM_IN (BMG port B, native, 32-bit) -> AXI-Stream master
-// Wariant A: 32-bit slowo = 2x 16-bit probki, jedno slowo => 2 beaty (transfery) strumienia.
-// Babel (przerwa w strumieniu) podczas ladowania slowa (bez prefetch).
-// Nieparzyste COUNT: ostatnie slowo tylko dolna probka + TLAST; gorna ignorowana.
+// BRAM_IN (port B, 64-bit) -> AXI-Stream master 64-bit z tkeep.
 //
-// Single clock domain (stream clock == BMG port B clock). No CDC.
-//   BMG_OUT_REG = 1 -> 2-cycle latency (output register ON)
-//   BMG_OUT_REG = 0 -> 1-cycle latency (output register OFF)
+// Po impulsie start wysyla ceil(count/8) slow 64-bit, gdzie count to dlugosc
+// ramki w BAJTACH (naglowek + wiadomosc). tlast jest ustawiany na ostatnim
+// slowie, a tkeep tego slowa ma tyle jedynek, ile bajtow ramki w nim jest
+// (pozostale slowa maja tkeep = 8'hFF).
+//
+// Odczyt z BRAM ma latencje 1 taktu. Dwuelementowy bufor na wyjsciu pozwala
+// wysylac jedno slowo na takt, gdy odbiorca ma tready = 1.
+// Jedna domena zegarowa, bez CDC.
 
 `default_nettype none
 
 module bram_axis_reader #(
-    parameter integer ADDR_W       = 11,   // adres slowa 32-bit w BRAM_IN (2048 slow = 4096 probek)
-    parameter integer COUNT_W      = 25,
-    parameter integer BMG_OUT_REG  = 0     // bram_axil_in ma odczyt 1-cyklowy
+    parameter integer ADDR_W  = 10,    // adres slowa 64-bit w BRAM_IN (1024 slowa)
+    parameter integer COUNT_W = 25     // szerokosc rejestru COUNT (bajty)
 )(
     input  wire                 clk,
     input  wire                 rst_n,
     input  wire                 start,
     input  wire [COUNT_W-1:0]   count,
-    output reg                  enb,
+    // port B BRAM_IN
+    output wire                 enb,
     output reg  [ADDR_W-1:0]    addrb,
-    input  wire [31:0]          doutb,
-    output reg  [15:0]          m_tdata,
-    output reg                  m_tvalid,
-    output reg                  m_tlast,
+    input  wire [63:0]          doutb,
+    // AXI-Stream master
+    output wire [63:0]          m_tdata,
+    output wire [7:0]           m_tkeep,
+    output wire                 m_tvalid,
+    output wire                 m_tlast,
     input  wire                 m_tready,
+    // status
     output reg                  busy
 );
 
-    localparam integer RD_LAT = (BMG_OUT_REG != 0) ? 2 : 1;
+    // ---- parametry biezacej ramki ----
+    reg  [COUNT_W-4:0] words_left;     // slowa jeszcze do odczytania z BRAM
+    reg  [7:0]         last_keep;      // tkeep ostatniego slowa
 
-    localparam [2:0] S_IDLE = 3'd0,
-                     S_LOAD = 3'd1,
-                     S_LOW  = 3'd2,
-                     S_HIGH = 3'd3,
-                     S_DONE = 3'd4;
+    wire [COUNT_W-4:0] n_words = count[COUNT_W-1:3] + (count[2:0] != 3'd0);
 
-    reg [2:0]          state;
-    reg [COUNT_W-1:0]  sample_idx;
-    reg [ADDR_W-1:0]   word_addr;
-    reg [31:0]         word_reg;
-    reg [1:0]          lat_cnt;
+    // ---- bufor wyjsciowy: 2 slowa {last, data} ----
+    reg  [64:0] fifo [0:1];
+    reg         wr_ptr, rd_ptr;
+    reg  [1:0]  fifo_cnt;
+    reg         inflight;              // odczyt z BRAM w toku, dane w nastepnym takcie
+    reg         inflight_last;
 
-    wire is_last      = (sample_idx == (count - 1'b1));
-    wire next_is_last = ((sample_idx + 1'b1) == (count - 1'b1));
+    wire pop   = m_tvalid && m_tready;
+    wire issue = busy && (words_left != 0) && ((fifo_cnt + inflight - pop) < 2);
+
+    assign enb      = issue;
+    assign m_tvalid = (fifo_cnt != 2'd0);
+    assign m_tdata  = fifo[rd_ptr][63:0];
+    assign m_tlast  = fifo[rd_ptr][64];
+    assign m_tkeep  = m_tlast ? last_keep : 8'hFF;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state<=S_IDLE; sample_idx<=0; word_addr<=0; word_reg<=0; lat_cnt<=0;
-            enb<=0; addrb<=0; m_tdata<=0; m_tvalid<=0; m_tlast<=0; busy<=0;
+            busy <= 1'b0; words_left <= 0; last_keep <= 8'hFF; addrb <= 0;
+            wr_ptr <= 1'b0; rd_ptr <= 1'b0; fifo_cnt <= 2'd0;
+            inflight <= 1'b0; inflight_last <= 1'b0;
         end else begin
-            enb <= 1'b0;
-            case (state)
-            S_IDLE: begin
-                m_tvalid<=1'b0; m_tlast<=1'b0; busy<=1'b0;
-                if (start && (count != {COUNT_W{1'b0}})) begin
-                    sample_idx<=0; word_addr<=0; addrb<=0;
-                    enb<=1'b1; lat_cnt<=RD_LAT[1:0]; busy<=1'b1;
-                    state<=S_LOAD;
-                end
+            // start nowej ramki (ignorowany w trakcie wysylania)
+            if (start && !busy && (count != 0)) begin
+                busy       <= 1'b1;
+                words_left <= n_words;
+                last_keep  <= (count[2:0] == 3'd0) ? 8'hFF : (8'hFF >> (4'd8 - count[2:0]));
+                addrb      <= 0;
+                wr_ptr <= 1'b0; rd_ptr <= 1'b0; fifo_cnt <= 2'd0;
             end
-            S_LOAD: begin
-                m_tvalid<=1'b0;
-                if (lat_cnt == 2'd0) begin
-                    word_reg<=doutb;
-                    m_tdata<=doutb[15:0];
-                    m_tvalid<=1'b1;
-                    m_tlast<=is_last;
-                    state<=S_LOW;
-                end else begin
-                    lat_cnt<=lat_cnt-1'b1;
-                end
+
+            // odczyt z BRAM: adres jest juz na addrb, dane beda w nastepnym takcie
+            inflight <= issue;
+            if (issue) begin
+                inflight_last <= (words_left == 1);
+                words_left    <= words_left - 1'b1;
+                addrb         <= addrb + 1'b1;
             end
-            S_LOW: begin
-                if (m_tvalid && m_tready) begin
-                    if (is_last) begin
-                        m_tvalid<=1'b0; m_tlast<=1'b0; state<=S_DONE;
-                    end else begin
-                        sample_idx<=sample_idx+1'b1;
-                        m_tdata<=word_reg[31:16];
-                        m_tvalid<=1'b1;
-                        m_tlast<=next_is_last;
-                        state<=S_HIGH;
-                    end
-                end
+
+            // zapis do bufora danych z BRAM / odczyt z bufora
+            if (inflight) begin
+                fifo[wr_ptr] <= {inflight_last, doutb};
+                wr_ptr       <= ~wr_ptr;
             end
-            S_HIGH: begin
-                if (m_tvalid && m_tready) begin
-                    if (m_tlast) begin
-                        m_tvalid<=1'b0; m_tlast<=1'b0; state<=S_DONE;
-                    end else begin
-                        sample_idx<=sample_idx+1'b1;
-                        word_addr<=word_addr+1'b1;
-                        addrb<=word_addr+1'b1;
-                        enb<=1'b1;
-                        lat_cnt<=RD_LAT[1:0];
-                        m_tvalid<=1'b0;
-                        state<=S_LOAD;
-                    end
-                end
+            if (pop) begin
+                rd_ptr <= ~rd_ptr;
+                if (m_tlast) busy <= 1'b0;
             end
-            S_DONE: begin
-                m_tvalid<=1'b0; m_tlast<=1'b0; busy<=1'b0; state<=S_IDLE;
-            end
-            default: state<=S_IDLE;
-            endcase
+            fifo_cnt <= fifo_cnt + inflight - pop;
         end
     end
+
 endmodule
 
 `default_nettype wire

@@ -69,7 +69,7 @@ reg [63:0] C_lines [0:4], D_lines [0:4], B_lines [0:4][0:4], chi_lines [0:4][0:4
 
 // Rejestry pomocnicze do fsm
 reg [7:0]  keep_bytes;
-reg [5:0]  input_index, input_max_index, rounds;
+reg [5:0]  input_index, input_max_index, rounds, index, index_y;
 reg [63:0] padding_mask;
 reg [5:0]  target_index;
 reg [15:0] squeeze_len;
@@ -79,7 +79,8 @@ wire [3:0] keep_bytes_numeric;
 reg padding_added; // Zmienna informująca czy dodano padding
 reg squeeze_active; // Zmienna przechowująca informację o tym czy algorytm znajduje się w stanie squeeze czy absorb
 
-reg [15:0] out_len_q;      // zadana liczba slow wyjsciowych (L z naglowka)
+reg mode128_q;
+reg [15:0] out_len_q;
 
 // Funkcja pomocnicza
 function automatic [63:0] rot64(input [63:0] val, input [5:0] r);
@@ -106,8 +107,7 @@ end
     Wszystkie kroki zostały zaimplementowane w logice kombinacyjnej, żeby mogły zostać wykonane w jednej rundzie
 */
 
-always@(*) begin : keccak_round
-    integer index, index_y;
+always@(*) begin
     // Theta
     for (index = 0; index < 5; index = index + 1) begin
         C_lines[index] = lines[index] ^ lines[index + 5] ^ lines[index + 10] ^ lines[index + 15] ^ lines[index + 20];
@@ -189,6 +189,7 @@ always_ff @(posedge aclk) begin
                 */
                 if (s_axis_tvalid && s_axis_tready) begin
                     out_len_q       <= s_axis_tdata[15:0];
+                    mode128_q       <= s_axis_tdata[16];
                     input_max_index <= s_axis_tdata[16] ? 20 : 16;
                     lines           <= '{default: 64'b0};        
                     input_index     <= 0;

@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 // Testbench calej czesci PL (polaczenia jak w bd/rim_proj_hw.tcl):
-//   AXI-Lite -> axis_ctrl / BRAM_IN -> bram_axis_reader -> student_block
-//            -> write_fsm -> BRAM_OUT -> AXI-Lite
+//   AXI-Lite -> axis_ctrl / BRAM_IN -> bram_axis_reader -> Keccak_wrapper
+//            -> write_fsm -> BRAM_OUT -> AXI-Lite   (sciezka danych 64 bit)
 // Dla kazdej ramki z vectors.hex: zapis do BRAM_IN, COUNT, START, czekanie na
 // done, sprawdzenie out_count i odczyt wyniku z BRAM_OUT - tak jak robi to PS.
 module tb_system;
@@ -21,9 +21,10 @@ module tb_system;
     wire        start_pulse, running, done, overflow;
     wire [24:0] count;
     wire [11:0] out_count;
-    wire        enb;   wire [10:0] addrb;  wire [31:0] doutb;
-    wire [15:0] r_tdata, s_tdata;  wire r_tvalid, r_tready, r_tlast, s_tvalid, s_tready, s_tlast;
-    wire        bram_en, bram_we;  wire [11:0] bram_addr;  wire [15:0] bram_din;
+    wire        enb;   wire [9:0] addrb;  wire [63:0] doutb;
+    wire [63:0] r_tdata, s_tdata;  wire [7:0] r_tkeep, s_tkeep;
+    wire        r_tvalid, r_tready, r_tlast, s_tvalid, s_tready, s_tlast;
+    wire        bram_en, bram_we;  wire [9:0] bram_addr;  wire [63:0] bram_din;
 
     axis_ctrl_v3_0 ctrl (
         .start_pulse(start_pulse), .count(count), .status_running(running),
@@ -47,16 +48,16 @@ module tb_system;
     bram_axis_reader rd (
         .clk(clk), .rst_n(resetn), .start(start_pulse), .count(count),
         .enb(enb), .addrb(addrb), .doutb(doutb),
-        .m_tdata(r_tdata), .m_tvalid(r_tvalid), .m_tlast(r_tlast), .m_tready(r_tready), .busy(running));
+        .m_tdata(r_tdata), .m_tkeep(r_tkeep), .m_tvalid(r_tvalid), .m_tlast(r_tlast), .m_tready(r_tready), .busy(running));
 
-    student_block stu (
-        .clk(clk), .resetn(resetn),
-        .s_axis_tdata(r_tdata), .s_axis_tvalid(r_tvalid), .s_axis_tready(r_tready), .s_axis_tlast(r_tlast),
-        .m_axis_tdata(s_tdata), .m_axis_tvalid(s_tvalid), .m_axis_tready(s_tready), .m_axis_tlast(s_tlast));
+    Keccak_wrapper keccak (
+        .aclk(clk), .aresetn(resetn),
+        .s_axis_tvalid(r_tvalid), .s_axis_tkeep(r_tkeep), .s_axis_tlast(r_tlast), .s_axis_tdata(r_tdata), .s_axis_tready(r_tready),
+        .m_axis_tdata(s_tdata), .m_axis_tready(s_tready), .m_axis_tvalid(s_tvalid), .m_axis_tlast(s_tlast), .m_axis_tkeep(s_tkeep));
 
     write_fsm wr (
         .clk(clk), .resetn(resetn), .start_pulse(start_pulse),
-        .stu_tdata(s_tdata), .stu_tvalid(s_tvalid), .stu_tready(s_tready), .stu_tlast(s_tlast),
+        .stu_tdata(s_tdata), .stu_tkeep(s_tkeep), .stu_tvalid(s_tvalid), .stu_tready(s_tready), .stu_tlast(s_tlast),
         .status_done(done), .overflow(overflow), .out_count(out_count),
         .bram_addr_a(bram_addr), .bram_din_a(bram_din), .bram_we_a(bram_we), .bram_en_a(bram_en));
 
@@ -67,7 +68,15 @@ module tb_system;
         .S_AXI_BRESP(), .S_AXI_BVALID(bvalid[2]), .S_AXI_BREADY(bready),
         .S_AXI_ARADDR(araddr[12:0]), .S_AXI_ARPROT(3'b0), .S_AXI_ARVALID(arvalid[2]), .S_AXI_ARREADY(arready[2]),
         .S_AXI_RDATA(rdata[2]), .S_AXI_RRESP(), .S_AXI_RVALID(rvalid[2]), .S_AXI_RREADY(rready),
-        .ena(bram_en), .wea(bram_we), .addra_smp(bram_addr), .dina(bram_din));
+        .ena(bram_en), .wea(bram_we), .addra(bram_addr), .dina(bram_din));
+
+    // ---------------- pomiar: takty od START do done ----------------
+    longint cyc = 0, t_start = 0, t_done = 0;
+    always @(posedge clk) begin
+        cyc <= cyc + 1;
+        if (start_pulse) t_start <= cyc;
+        if (wr.state == 2'd2) t_done <= cyc + 1;      // S_DONE -> done w nastepnym takcie
+    end
 
     // ---------------- AXI-Lite master ----------------
     task automatic axil_write(int sel, logic [31:0] addr, logic [31:0] data);
@@ -92,7 +101,7 @@ module tb_system;
     endtask
 
     // ---------------- testy ----------------
-    logic [31:0] mem [0:200000];
+    logic [63:0] mem [0:100000];
     int errors = 0, ntests, ptr;
 
     initial begin
@@ -102,19 +111,17 @@ module tb_system;
         repeat (5) @(posedge clk); resetn <= 1; repeat (2) @(posedge clk);
 
         axil_read(SEL_CTRL, 32'hC, id);
-        if (id !== 32'hC0FFEE03) begin $display("ID = %08h", id); errors++; end
+        if (id !== 32'hC0FFEE04) begin $display("ID = %08h", id); errors++; end
 
         for (int t = 0; t < ntests; t++) begin
-            automatic int nin = mem[ptr], inb = ptr + 1, nout = mem[ptr + 1 + nin], outb = ptr + 2 + nin;
+            automatic int nb = mem[ptr], nin = mem[ptr + 1], inb = ptr + 2;
+            automatic int nout = mem[inb + nin], outb = inb + nin + 1;
             automatic int to = 0;
             ptr = outb + nout;
-            if (nin > 4096 || nout > 4096) continue;       // poza pojemnoscia BRAM
-            for (int k = 0; k < (nin + 1) / 2; k++) begin
-                w = {mem[inb + 2*k + 1][15:0], mem[inb + 2*k][15:0]};
-                if (2*k + 1 >= nin) w[31:16] = 16'h0;
-                axil_write(SEL_IN, k * 4, w);
-            end
-            axil_write(SEL_CTRL, 32'h4, nin);
+            // PS zapisuje ramke jako ciag slow 32-bit (bajty little-endian)
+            for (int k = 0; k < (nb + 3) / 4; k++)
+                axil_write(SEL_IN, k * 4, mem[inb + k / 2][32 * (k % 2) +: 32]);
+            axil_write(SEL_CTRL, 32'h4, nb);                 // COUNT w bajtach
             axil_write(SEL_CTRL, 32'h0, 1);
             do begin
                 axil_read(SEL_CTRL, 32'h8, st);
@@ -123,9 +130,11 @@ module tb_system;
             if (st[15:4] !== nout[11:0]) begin
                 $display("TEST %0d: out_count = %0d, oczekiwano %0d", t, st[15:4], nout); errors++;
             end
-            for (int k = 0; k < nout / 2; k++) begin
+            $display("TEST %0d: %0d B -> %0d slow, %0d taktow START->done", t, nb, nout, t_done - t_start);
+            if (st[2]) begin $display("TEST %0d: overflow", t); errors++; end
+            for (int k = 0; k < 2 * nout; k++) begin
                 axil_read(SEL_OUT, k * 4, w);
-                if (w !== {mem[outb + 2*k + 1][15:0], mem[outb + 2*k][15:0]}) begin
+                if (w !== mem[outb + k / 2][32 * (k % 2) +: 32]) begin
                     if (errors < 20) $display("TEST %0d: slowo %0d = %08h", t, k, w);
                     errors++;
                 end

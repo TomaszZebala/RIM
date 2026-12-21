@@ -1,25 +1,22 @@
 // bram_axil_out.v
-// AXI-Lite slave z wbudowana pamiecia dual-port. Wariant BRAM_OUT.
-//   Port A native (PL): WRITE od write_fsm (ena/wea/addra/dina), 16-bit/probka.
-//   Port AXI-Lite (PS): READ (PS czyta wynik). 32-bit slowa (2 probki/slowo).
-// Pamiec: DEPTH slow x 32-bit. write_fsm pisze 16-bit probki; pakujemy 2/slowo
-//   tak jak reader rozpakowuje wejscie -> spojnie w calym systemie.
-//
-// Uwaga: write_fsm pisze 16-bit/adres. Tu port A przyjmuje 16-bit probke pod
-//   adres PROBKI (nie slowa) i sam sklada do 32-bit slowa w pamieci:
-//   probka parzysta -> [15:0], nieparzysta -> [31:16].
+// BRAM_OUT: pamiec wyniku, DEPTH x 64 bit.
+//   Port A native (PL): zapis slow 64-bit od write_fsm (ena/wea/addra/dina).
+//   Port AXI-Lite (PS): odczyt 32-bit; adres bajtowy, bit [2] wybiera
+//                       mlodsza (0) lub starsza (1) polowe slowa 64-bit.
+//                       Zapisy z PS sa przyjmowane (zeby transakcja sie nie
+//                       zawiesila), ale ignorowane.
+// Jedna domena zegarowa, bez CDC.
 
 `default_nettype none
 
 module bram_axil_out #(
-    parameter integer DEPTH      = 2048,   // slowa 32-bit
-    parameter integer ADDR_W     = 11,     // log2(DEPTH) - adres SLOWA
-    parameter integer SMPADDR_W  = 12      // adres PROBKI (o 1 bit wiecej)
+    parameter integer DEPTH  = 1024,   // liczba slow 64-bit (8 KB)
+    parameter integer ADDR_W = 10      // log2(DEPTH), adres slowa 64-bit
 )(
-    // ---- AXI-Lite (PS) — read path uzywany, write path stub (PS tylko czyta) ----
+    // ---- AXI-Lite (PS) ----
     input  wire                     S_AXI_ACLK,
     input  wire                     S_AXI_ARESETN,
-    input  wire [ADDR_W+2-1 : 0]    S_AXI_AWADDR,
+    input  wire [ADDR_W+3-1 : 0]    S_AXI_AWADDR,
     input  wire [2 : 0]             S_AXI_AWPROT,
     input  wire                     S_AXI_AWVALID,
     output reg                      S_AXI_AWREADY,
@@ -30,7 +27,7 @@ module bram_axil_out #(
     output reg  [1 : 0]             S_AXI_BRESP,
     output reg                      S_AXI_BVALID,
     input  wire                     S_AXI_BREADY,
-    input  wire [ADDR_W+2-1 : 0]    S_AXI_ARADDR,
+    input  wire [ADDR_W+3-1 : 0]    S_AXI_ARADDR,
     input  wire [2 : 0]             S_AXI_ARPROT,
     input  wire                     S_AXI_ARVALID,
     output reg                      S_AXI_ARREADY,
@@ -39,65 +36,81 @@ module bram_axil_out #(
     output reg                      S_AXI_RVALID,
     input  wire                     S_AXI_RREADY,
 
-    // ---- Port A native (PL): write od write_fsm ----
+    // ---- Port A native (PL): zapis od write_fsm ----
     input  wire                     ena,
     input  wire                     wea,
-    input  wire [SMPADDR_W-1 : 0]   addra_smp,   // adres PROBKI
-    input  wire [15 : 0]            dina
+    input  wire [ADDR_W-1 : 0]      addra,
+    input  wire [63 : 0]            dina
 );
 
     (* ram_style = "block" *)
-    reg [31:0] mem [0:DEPTH-1];
+    reg [63:0] mem [0:DEPTH-1];
 
-    // ---- Port A: zapis 16-bit probki, pakowanie do 32-bit slowa ----
-    wire [ADDR_W-1:0] a_word = addra_smp[SMPADDR_W-1:1];  // slowo = probka>>1
-    wire              a_hi   = addra_smp[0];              // 0=dolna,1=gorna polowka
+    // ---- Port A: zapis slowa wyniku ----
     always @(posedge S_AXI_ACLK) begin
-        if (ena && wea) begin
-            if (a_hi) mem[a_word][31:16] <= dina;
-            else      mem[a_word][15: 0] <= dina;
-        end
+        if (ena && wea) mem[addra] <= dina;
     end
 
-    // ---- AXI-Lite write channel: stub (PS nie pisze do BRAM_OUT, ale musi
-    //      odpowiadac zeby transakcja sie nie zawiesila) ----
-    reg aw_hs, w_hs;
+    // ---- Zapis AXI-Lite: tylko odpowiedz, dane ignorowane ----
+    reg aw_full, w_full;
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
-            S_AXI_AWREADY<=0; S_AXI_WREADY<=0; S_AXI_BVALID<=0; S_AXI_BRESP<=0;
-            aw_hs<=0; w_hs<=0;
+            S_AXI_AWREADY <= 1'b0; S_AXI_WREADY <= 1'b0;
+            S_AXI_BVALID  <= 1'b0; S_AXI_BRESP  <= 2'b00;
+            aw_full <= 1'b0; w_full <= 1'b0;
         end else begin
-            if (!S_AXI_AWREADY && S_AXI_AWVALID) begin S_AXI_AWREADY<=1; aw_hs<=1; end
-            else S_AXI_AWREADY<=0;
-            if (!S_AXI_WREADY && S_AXI_WVALID) begin S_AXI_WREADY<=1; w_hs<=1; end
-            else S_AXI_WREADY<=0;
-            if (aw_hs && w_hs && !S_AXI_BVALID) begin
-                S_AXI_BVALID<=1; S_AXI_BRESP<=2'b00; aw_hs<=0; w_hs<=0;
+            S_AXI_AWREADY <= 1'b0;
+            S_AXI_WREADY  <= 1'b0;
+            if (!aw_full && S_AXI_AWVALID && !S_AXI_AWREADY) begin S_AXI_AWREADY <= 1'b1; aw_full <= 1'b1; end
+            if (!w_full  && S_AXI_WVALID  && !S_AXI_WREADY)  begin S_AXI_WREADY  <= 1'b1; w_full  <= 1'b1; end
+            if (aw_full && w_full && !S_AXI_BVALID) begin
+                S_AXI_BVALID <= 1'b1; S_AXI_BRESP <= 2'b00;
+                aw_full <= 1'b0; w_full <= 1'b0;
             end else if (S_AXI_BVALID && S_AXI_BREADY) begin
-                S_AXI_BVALID<=0;
+                S_AXI_BVALID <= 1'b0;
             end
         end
     end
 
-    // ---- AXI-Lite read channel (PS czyta wynik) ----
-    reg [ADDR_W-1:0] ar_word;
+    // =========================================================
+    // Odczyt AXI-Lite: synchroniczny odczyt calego slowa 64-bit
+    // (jeden port odczytu BRAM), wybor polowy w nastepnym takcie
+    // =========================================================
+    reg [ADDR_W:0] ar_addr;    // {slowo, polowa}
+    reg [63:0]     rd_word;
+    reg            rd_half, rd_pend;
+
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
-            S_AXI_ARREADY<=0; ar_word<=0;
+            S_AXI_ARREADY <= 1'b0; ar_addr <= 0;
+        end else if (!S_AXI_ARREADY && S_AXI_ARVALID && !S_AXI_RVALID && !rd_pend) begin
+            S_AXI_ARREADY <= 1'b1;
+            ar_addr       <= S_AXI_ARADDR[ADDR_W+2:2];
         end else begin
-            if (!S_AXI_ARREADY && S_AXI_ARVALID) begin
-                S_AXI_ARREADY<=1; ar_word<=S_AXI_ARADDR[ADDR_W+1:2];
-            end else S_AXI_ARREADY<=0;
+            S_AXI_ARREADY <= 1'b0;
         end
     end
+
+    always @(posedge S_AXI_ACLK) begin
+        if (S_AXI_ARREADY) rd_word <= mem[ar_addr[ADDR_W:1]];
+    end
+
     always @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
-            S_AXI_RVALID<=0; S_AXI_RRESP<=0; S_AXI_RDATA<=0;
+            rd_pend <= 1'b0; rd_half <= 1'b0;
+            S_AXI_RVALID <= 1'b0; S_AXI_RRESP <= 2'b00; S_AXI_RDATA <= 32'd0;
         end else begin
-            if (S_AXI_ARREADY && S_AXI_ARVALID && !S_AXI_RVALID) begin
-                S_AXI_RVALID<=1; S_AXI_RRESP<=0; S_AXI_RDATA<=mem[ar_word];
+            if (S_AXI_ARREADY) begin
+                rd_pend <= 1'b1;
+                rd_half <= ar_addr[0];
+            end
+            if (rd_pend && !S_AXI_RVALID) begin
+                rd_pend      <= 1'b0;
+                S_AXI_RVALID <= 1'b1;
+                S_AXI_RRESP  <= 2'b00;
+                S_AXI_RDATA  <= rd_half ? rd_word[63:32] : rd_word[31:0];
             end else if (S_AXI_RVALID && S_AXI_RREADY) begin
-                S_AXI_RVALID<=0;
+                S_AXI_RVALID <= 1'b0;
             end
         end
     end
